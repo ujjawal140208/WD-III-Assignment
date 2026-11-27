@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Secure Connect — Live Chat</title>
+  <style>
+    :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, sans-serif; background: #0b1020; color: #eef2ff; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: radial-gradient(circle at top left, #1b2b55, transparent 45%), #0b1020; }
+    main { width: min(760px, 100%); border: 1px solid #293656; border-radius: 20px; overflow: hidden; background: #111a2f; box-shadow: 0 25px 80px #0008; }
+    header { padding: 22px 26px; border-bottom: 1px solid #293656; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    h1 { font-size: 20px; margin: 0; } .muted { color: #98a6c7; font-size: 13px; }
+    .status { color: #fca5a5; font-size: 12px; } .status.online { color: #86efac; }
+    section { padding: 22px 26px; }
+    .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    label { display: block; color: #aab7d4; font-size: 12px; margin-bottom: 6px; }
+    input { width: 100%; border: 1px solid #344466; background: #0c1427; color: #fff; border-radius: 10px; padding: 11px 12px; outline: none; }
+    input:focus { border-color: #818cf8; }
+    .token { grid-column: 1 / -1; }
+    button { cursor: pointer; border: 0; border-radius: 10px; padding: 11px 15px; color: white; background: #5965d9; font-weight: 650; }
+    button.secondary { background: #283654; } button:disabled { opacity: .45; cursor: not-allowed; }
+    .actions { display: flex; gap: 9px; margin-top: 14px; }
+    #messages { height: 310px; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 18px; background: #0a1224; border: 1px solid #293656; border-radius: 14px; }
+    .message { max-width: 85%; padding: 10px 12px; background: #1d2a49; border-radius: 12px; overflow-wrap: anywhere; }
+    .message.mine { align-self: flex-end; background: #343d82; }
+    .message strong { display: block; font-size: 11px; color: #b9c5e3; margin-bottom: 4px; }
+    .system { align-self: center; font-size: 12px; color: #9aa8c7; }
+    .composer { display: grid; grid-template-columns: 1fr auto; gap: 10px; margin-top: 12px; }
+    #notice { min-height: 18px; margin-top: 10px; color: #aab7d4; font-size: 12px; }
+    @media (max-width: 560px) { .controls { grid-template-columns: 1fr; } .token { grid-column: auto; } header, section { padding: 18px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div><h1>Secure Connect</h1><div class="muted">JWT-authenticated real-time chat demo</div></div>
+      <div id="status" class="status">● Disconnected</div>
+    </header>
+    <section>
+      <div class="controls">
+        <div><label for="username">Display name (visual label only)</label><input id="username" placeholder="Your display name" autocomplete="off"></div>
+        <div><label for="room">Room name</label><input id="room" value="general" autocomplete="off"></div>
+        <div class="token"><label for="token">JWT access token from POST /api/auth/login</label><input id="token" type="password" placeholder="Paste the token returned by login" autocomplete="off"></div>
+      </div>
+      <div class="actions"><button id="connect">Connect & Join Room</button><button id="disconnect" class="secondary" disabled>Disconnect</button></div>
+      <div id="notice" role="status"></div>
+    </section>
+    <section style="padding-top:0">
+      <div id="messages" aria-live="polite"><div class="system">Connect with a valid JWT to start chatting.</div></div>
+      <form id="composer" class="composer">
+        <input id="message" placeholder="Write a message…" maxlength="1000" disabled autocomplete="off">
+        <button id="send" disabled>Send</button>
+      </form>
+    </section>
+  </main>
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let socket = null;
+    const status = (text, online = false) => { $('status').textContent = `● ${text}`; $('status').classList.toggle('online', online); };
+    const notice = (text) => { $('notice').textContent = text; };
+    function addMessage(text, sender = '', mine = false, system = false) {
+      const item = document.createElement('div');
+      item.className = system ? 'system' : `message${mine ? ' mine' : ''}`;
+      if (sender) { const name = document.createElement('strong'); name.textContent = sender; item.appendChild(name); }
+      const body = document.createElement('span'); body.textContent = text; item.appendChild(body);
+      $('messages').appendChild(item); $('messages').scrollTop = $('messages').scrollHeight;
+    }
+    function setConnected(connected) {
+      $('connect').disabled = connected; $('disconnect').disabled = !connected;
+      $('message').disabled = !connected; $('send').disabled = !connected;
+    }
+    $('connect').addEventListener('click', () => {
+      const token = $('token').value.trim(); const room = $('room').value.trim();
+      if (!token || !room) return notice('Enter a JWT and a room name first.');
+      if (socket) socket.disconnect();
+      socket = io({ auth: { token } });
+      socket.on('connect', () => {
+        status('Connected', true); setConnected(true);
+        socket.emit('chat:join', { room }, (result) => {
+          notice(result.message);
+          if (!result.success) { socket.disconnect(); setConnected(false); }
+        });
+      });
+      socket.on('connect_error', (error) => { status('Connection failed'); setConnected(false); notice(error.message); });
+      socket.on('disconnect', () => { status('Disconnected'); setConnected(false); });
+      socket.on('chat:connected', (data) => {
+        $('username').dataset.userId = data.user.id;
+        $('username').value = data.user.username;
+        notice(data.message);
+      });
+      socket.on('chat:user-joined', (data) => addMessage(`${data.username} joined ${data.room}`, '', false, true));
+      socket.on('chat:user-left', (data) => addMessage(`${data.username} left the room`, '', false, true));
+      socket.on('chat:message', (data) => {
+        const mine = data.sender.id === $('username').dataset.userId;
+        addMessage(data.message, data.sender.username, mine);
+      });
+      // Sender identity is supplied by the server from the verified JWT.
+    });
+    $('disconnect').addEventListener('click', () => { if (socket) socket.disconnect(); });
+    $('composer').addEventListener('submit', (event) => {
+      event.preventDefault(); const message = $('message').value.trim();
+      if (!socket || !message) return;
+      socket.emit('chat:send', { message }, (result) => notice(result.message));
+      $('message').value = '';
+    });
+  </script>
+</body>
+</html>
